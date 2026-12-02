@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -178,7 +179,7 @@ func (s *AccountTestService) SetOpenAIGatewayService(gateway *OpenAIGatewayServi
 }
 
 // FetchOpenAIAccountModels uses the shared cached discovery path for the test picker.
-// It only fills picker-only gaps (local display-name fallbacks, OAuth image choices)
+// It fills picker-only gaps (display names, API-key mappings, OAuth image choices)
 // on its own copy; the shared catalog and its cache stay untouched.
 func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, account *Account) ([]openai.Model, error) {
 	if s == nil || s.openaiGatewayService == nil {
@@ -212,6 +213,35 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 		}
 		if strings.TrimSpace(model.Type) == "" {
 			model.Type = "model"
+		}
+	}
+	if account != nil && account.Type == AccountTypeAPIKey &&
+		(!account.IsOpenAIPassthroughEnabled() || account.IsOpenAIPassthroughModelFilterEnabled()) {
+		if mapping := account.GetModelMapping(); len(mapping) > 0 {
+			passthrough := account.IsOpenAIPassthroughEnabled()
+			appliesMapping := !passthrough || shouldForwardOpenAIResponsesViaRawChatCompletions(account)
+			seen := make(map[string]bool, len(payload.Data))
+			for _, model := range payload.Data {
+				seen[model.ID] = true
+			}
+			missingKeys := make([]string, 0, len(mapping))
+			for rawID, rawTarget := range mapping {
+				if strings.TrimSpace(rawID) == "" || strings.Contains(rawID, "*") || seen[rawID] {
+					continue
+				}
+				if appliesMapping && strings.TrimSpace(rawTarget) == "" {
+					continue
+				}
+				missingKeys = append(missingKeys, rawID)
+			}
+			sort.Strings(missingKeys)
+			for _, rawID := range missingKeys {
+				displayName := rawID
+				if passthrough || mapping[rawID] == rawID {
+					displayName = openaiCodexDisplayName(rawID)
+				}
+				payload.Data = append(payload.Data, openai.Model{ID: rawID, Object: "model", Type: "model", OwnedBy: "openai", DisplayName: displayName})
+			}
 		}
 	}
 	// Codex discovery lists Responses drivers, not image_generation tool models.
@@ -816,25 +846,27 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		testModelID = openai.DefaultTestModel
 	}
 
-	// Align test routing with gateway behavior: OpenAI accounts apply normal
-	// account model mapping. Native remote compaction v2 rides the ordinary
-	// /responses wire and does NOT apply the legacy compact-only mapping
-	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
-	testModelID = account.GetMappedModel(testModelID)
+	mappedModelID := account.GetMappedModel(testModelID)
+	// Responses passthrough keeps the selected model. The raw Chat Completions
+	// fallback applies the account mapping.
+	if !account.IsOpenAIPassthroughEnabled() || shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
+		testModelID = mappedModelID
+	}
+	// Native remote compaction uses /responses and follows the same mapping rule.
 	if mode == AccountTestModeCompact {
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
 
-	// Route to image generation test if an image model is selected
-	if isOpenAIImageModel(testModelID) {
+	// Image generation applies the account mapping in passthrough too.
+	if isOpenAIImageModel(mappedModelID) {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
 			imagePrompt = defaultOpenAIImageTestPrompt
 		}
 		if account.Type == "apikey" {
-			return s.testOpenAIImageAPIKey(c, ctx, account, testModelID, imagePrompt)
+			return s.testOpenAIImageAPIKey(c, ctx, account, mappedModelID, imagePrompt)
 		}
-		return s.testOpenAIImageOAuth(c, ctx, account, testModelID, imagePrompt)
+		return s.testOpenAIImageOAuth(c, ctx, account, mappedModelID, imagePrompt)
 	}
 
 	credentialAccount := account

@@ -66,6 +66,10 @@
           :disabled="loadingModels || status === 'connecting'"
           value-key="id"
           label-key="display_name"
+          searchable
+          creatable
+          prefer-option-focus
+          :creatable-prefix="t('admin.accounts.useCustomTestModel')"
           :placeholder="loadingModels ? t('common.loading') + '...' : t('admin.accounts.selectTestModel')"
         />
       </div>
@@ -684,9 +688,9 @@ const canStartTest = computed(() => {
     ) {
       return true // standalone modes (prompt/model optional)
     }
-    return Boolean(selectedModelId.value)
+    return Boolean((selectedModelId.value || '').trim())
   }
-  return Boolean(selectedModelId.value)
+  return Boolean((selectedModelId.value || '').trim())
 })
 
 const sortTestModels = (models: ClaudeModel[]) => {

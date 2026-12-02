@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { DOMWrapper, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
@@ -215,5 +215,106 @@ describe('Select remote search', () => {
     const dropdown = await openDropdown()
     const labels = [...dropdown.querySelectorAll('.select-option-label')].map((el) => el.textContent)
     expect(labels).toEqual(['Alpha account'])
+  })
+})
+
+describe('Select searchable and creatable options', () => {
+  const searchModels = async (
+    query: string,
+    props: { preferOptionFocus?: boolean; options?: { id: string; display_name: string }[] } = {},
+  ) => {
+    const wrapper = mount(Select, {
+      props: {
+        modelValue: null,
+        'onUpdate:modelValue': (value) => wrapper.setProps({ modelValue: value }),
+        options: [{ id: 'kimi-k3.1-pro', display_name: 'Kimi Pro' }],
+        valueKey: 'id',
+        labelKey: 'display_name',
+        searchable: true,
+        creatable: true,
+        creatablePrefix: 'Use custom model',
+        ...props,
+      },
+    })
+    unmountWrapper = () => wrapper.unmount()
+    await wrapper.get('button').trigger('click')
+
+    const dropdown = new DOMWrapper(document.body).get('.select-dropdown-portal')
+    const input = dropdown.get('input')
+    await input.setValue(query)
+    return { wrapper, input, options: dropdown.findAll('[role="option"]') }
+  }
+
+  it('finds a model by its ID while the custom option stays clickable', async () => {
+    const { wrapper, options } = await searchModels('K3.1', { preferOptionFocus: true })
+
+    expect(options.map((option) => option.text())).toEqual(['Use custom model "K3.1"', 'Kimi Pro'])
+    await options[0].trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([['K3.1']])
+  })
+
+  it('selects the typed search term by default even if a catalog model matches', async () => {
+    const { wrapper, input } = await searchModels('gpt', {
+      options: [{ id: 'gpt-5.4', display_name: 'GPT 5.4' }],
+    })
+
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')).toEqual([['gpt']])
+  })
+
+  it.each(['gpt-5.4', 'Gpt-5.4'])('prefers an exact model match for %s on Enter', async (query) => {
+    const { wrapper, input } = await searchModels(query, {
+      preferOptionFocus: true,
+      options: [
+        { id: 'gpt-5.4-mini', display_name: 'GPT 5.4 Mini' },
+        { id: 'gpt-5.4', display_name: 'GPT 5.4' },
+      ],
+    })
+
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')).toEqual([['gpt-5.4']])
+  })
+
+  it.each(['gpt-5.4', 'GPT-5.4'])('prefers a matching model ID over the label %s on Enter', async (query) => {
+    const { wrapper, input } = await searchModels(query, {
+      preferOptionFocus: true,
+      options: [
+        { id: 'alias-1', display_name: query },
+        { id: 'gpt-5.4', display_name: 'GPT 5.4' },
+      ],
+    })
+
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')).toEqual([['gpt-5.4']])
+  })
+
+  it('selects the matching catalog model on Enter', async () => {
+    const { wrapper, input, options } = await searchModels('K3.1', { preferOptionFocus: true })
+
+    expect(options.map((option) => option.text())).toEqual(['Use custom model "K3.1"', 'Kimi Pro'])
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')).toEqual([['kimi-k3.1-pro']])
+  })
+
+  it('selects the trimmed custom ID on Enter when no catalog model matches', async () => {
+    const { wrapper, input } = await searchModels('  kimi-k9  ', { preferOptionFocus: true })
+
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')).toEqual([['kimi-k9']])
+  })
+
+  it('offers an unlisted model and shows its trimmed ID after selection', async () => {
+    const { wrapper, options } = await searchModels('  kimi-k3  ')
+
+    expect(options.map((option) => option.text())).toEqual(['Use custom model "kimi-k3"'])
+    await options[0].trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([['kimi-k3']])
+    expect(wrapper.get('button').text()).toBe('kimi-k3')
+  })
+
+  it('shows only the existing option when the search exactly matches its ID', async () => {
+    const { options } = await searchModels('kimi-k3.1-pro')
+
+    expect(options.map((option) => option.text())).toEqual(['Kimi Pro'])
   })
 })

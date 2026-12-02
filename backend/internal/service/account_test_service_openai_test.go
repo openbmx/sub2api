@@ -562,6 +562,87 @@ func TestAccountTestService_OpenAIAPIKeyResponsesUsesCodexProbeHeaders(t *testin
 	requireOpenAICodexProbeHeaders(t, req.Header)
 }
 
+func TestAccountTestService_OpenAIAPIKeyPassthroughModelRouting(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		extra       map[string]any
+		target      string
+		path        string
+		model       string
+		upstreamSSE string
+	}{
+		{
+			name: "Responses keeps selected model",
+			extra: map[string]any{
+				"openai_passthrough":                     true,
+				"openai_passthrough_model_filter":        true,
+				openai_compat.ExtraKeyResponsesSupported: true,
+			},
+			target:      "must-not-rewrite",
+			path:        "/v1/responses",
+			model:       "kimi-k3",
+			upstreamSSE: "data: {\"type\":\"response.completed\"}\n\n",
+		},
+		{
+			name: "Chat Completions applies mapping",
+			extra: map[string]any{
+				"openai_passthrough":                     true,
+				openai_compat.ExtraKeyResponsesSupported: false,
+			},
+			target:      "upstream-kimi",
+			path:        "/v1/chat/completions",
+			model:       "upstream-kimi",
+			upstreamSSE: "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pong\"}}]}\n\ndata: [DONE]\n\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, _ := newTestContext()
+			resp := newJSONResponse(http.StatusOK, tt.upstreamSSE)
+			resp.Header.Set("Content-Type", "text/event-stream")
+			upstream := &httpUpstreamRecorder{resp: resp}
+			svc := &AccountTestService{
+				httpUpstream: upstream,
+				cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
+			}
+			account := newCodexModelsAPIKeyTestAccount("https://compat-upstream.example/v1")
+			account.Credentials["model_mapping"] = map[string]any{"kimi-k3": tt.target}
+			account.Extra = tt.extra
+
+			require.NoError(t, svc.testOpenAIAccountConnection(ctx, account, "kimi-k3", "", ""))
+			require.NotNil(t, upstream.lastReq)
+			require.Equal(t, tt.path, upstream.lastReq.URL.Path)
+			require.Equal(t, tt.model, gjson.GetBytes(upstream.lastBody, "model").String())
+		})
+	}
+}
+
+func TestAccountTestService_OpenAIAPIKeyPassthroughImageUsesMapping(t *testing.T) {
+	for _, modelID := range []string{"gpt-image-1", "paint"} {
+		t.Run(modelID, func(t *testing.T) {
+			ctx, recorder := newTestContext()
+			upstream := &httpUpstreamRecorder{
+				resp: newJSONResponse(http.StatusOK, `{"data":[{"b64_json":"AA=="}]}`),
+			}
+			svc := &AccountTestService{
+				httpUpstream: upstream,
+				cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
+			}
+			account := newCodexModelsAPIKeyTestAccount("https://compat-upstream.example/v1")
+			account.Credentials["model_mapping"] = map[string]any{modelID: "gpt-image-2"}
+			account.Extra = map[string]any{
+				"openai_passthrough":                     true,
+				openai_compat.ExtraKeyResponsesSupported: true,
+			}
+
+			require.NoError(t, svc.testOpenAIAccountConnection(ctx, account, modelID, "draw a cat", ""))
+			require.NotNil(t, upstream.lastReq)
+			require.Equal(t, "/v1/images/generations", upstream.lastReq.URL.Path)
+			require.Equal(t, "gpt-image-2", gjson.GetBytes(upstream.lastBody, "model").String())
+			require.Contains(t, recorder.Body.String(), "data:image/png;base64,AA==")
+		})
+	}
+}
+
 func TestAccountTestService_OpenAIAPIKeyResponsesUnsupportedUsesChatCompletionsPath(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, recorder := newTestContext()

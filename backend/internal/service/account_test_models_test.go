@@ -105,6 +105,42 @@ func TestFetchOpenAIAccountModelsAPIKeyAppliesAccountModelMapping(t *testing.T) 
 	require.EqualValues(t, 123, alias.Created)
 }
 
+func TestFetchOpenAIAccountModelsAPIKeyIncludesMissingMappedModels(t *testing.T) {
+	const catalog = `{"object":"list","data":[
+		{"id":"DeepSeek-V4-Flash","object":"model","owned_by":"provider","created":123,"display_name":"DeepSeek V4 Flash"},
+		{"id":"Qwen-Image-2.1","object":"model","owned_by":"provider","created":456}
+	]}`
+	var calls atomic.Int32
+	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		calls.Add(1)
+		return ordinaryModelsUpstreamResponse(catalog), nil
+	}})
+	svc := &AccountTestService{openaiGatewayService: gateway}
+	account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+	account.Credentials["model_mapping"] = map[string]any{
+		"DeepSeek-V4-Flash": "DeepSeek-V4-Flash",
+		"kimi-k3":           "kimi-k3",
+		"kimi-k3.1-pro":     "kimi-k3.1-pro",
+		"my-kimi":           "hidden-kimi-k3",
+		"gpt-*":             "DeepSeek-V4-Flash",
+	}
+	ctx := context.Background()
+
+	models, err := svc.FetchOpenAIAccountModels(ctx, account)
+	require.NoError(t, err)
+	require.Equal(t, []openai.Model{
+		{ID: "DeepSeek-V4-Flash", Object: "model", Type: "model", OwnedBy: "provider", Created: 123, DisplayName: "DeepSeek V4 Flash"},
+		{ID: "kimi-k3", Object: "model", Type: "model", OwnedBy: "openai", DisplayName: "kimi-k3"},
+		{ID: "kimi-k3.1-pro", Object: "model", Type: "model", OwnedBy: "openai", DisplayName: "kimi-k3.1-pro"},
+		{ID: "my-kimi", Object: "model", Type: "model", OwnedBy: "openai", DisplayName: "my-kimi"},
+	}, models)
+
+	response, err := gateway.FetchOpenAIModelsList(ctx, account)
+	require.NoError(t, err)
+	require.JSONEq(t, catalog, string(response.Body))
+	require.EqualValues(t, 1, calls.Load(), "the picker must reuse the raw discovery cache")
+}
+
 func TestFetchOpenAIAccountModelsPreservesEmptyCatalog(t *testing.T) {
 	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 		return ordinaryModelsUpstreamResponse(`{"data":[]}`), nil
@@ -113,6 +149,56 @@ func TestFetchOpenAIAccountModelsPreservesEmptyCatalog(t *testing.T) {
 	models, err := svc.FetchOpenAIAccountModels(context.Background(), newCodexModelsAPIKeyTestAccount("https://models.example/v1"))
 	require.NoError(t, err)
 	require.Empty(t, models, "an empty upstream catalog must not become a static model list")
+}
+
+func TestFetchOpenAIAccountModelsAPIKeyIncludesMappedModelWithEmptyCatalog(t *testing.T) {
+	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		return ordinaryModelsUpstreamResponse(`{"data":[]}`), nil
+	}})
+	svc := &AccountTestService{openaiGatewayService: gateway}
+	for _, tt := range []struct {
+		name  string
+		extra map[string]any
+		want  []string
+	}{
+		{name: "mapped", want: []string{"kimi-k3"}},
+		{
+			name:  "Responses passthrough",
+			extra: map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true, "openai_responses_supported": true},
+			want:  []string{"broken-alias", "kimi-k3"},
+		},
+		{
+			name:  "Chat Completions fallback",
+			extra: map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true, "openai_responses_supported": false},
+			want:  []string{"kimi-k3"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+			account.Extra = tt.extra
+			account.Credentials["model_mapping"] = map[string]any{"broken-alias": "   ", "kimi-k3": "kimi-k3"}
+
+			models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, pickerModelIDs(models))
+		})
+	}
+}
+
+func TestFetchOpenAIAccountModelsAPIKeyPreservesVerbatimMappedAlias(t *testing.T) {
+	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		return ordinaryModelsUpstreamResponse(`{"data":[{"id":"kimi-k3"}]}`), nil
+	}})
+	svc := &AccountTestService{openaiGatewayService: gateway}
+	account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+	account.Credentials["model_mapping"] = map[string]any{" kimi-test ": "kimi-k3"}
+
+	models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, []openai.Model{
+		{ID: " kimi-test ", Object: "model", Type: "model", OwnedBy: "openai", DisplayName: " kimi-test "},
+	}, models)
+	require.Equal(t, "kimi-k3", account.GetMappedModel(models[0].ID))
 }
 
 func TestFetchOpenAIAccountModelsOAuthLabelsLocalImageModelsLikeUpstream(t *testing.T) {
@@ -247,6 +333,20 @@ func TestFetchOpenAIAccountModelsAPIKeyPassthroughIgnoresMapping(t *testing.T) {
 	models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
 	require.NoError(t, err)
 	require.Equal(t, []string{"target", "other"}, pickerModelIDs(models))
+}
+
+func TestFetchOpenAIAccountModelsAPIKeyPassthroughFilterIncludesMissingMappedModel(t *testing.T) {
+	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		return ordinaryModelsUpstreamResponse(`{"data":[{"id":"DeepSeek-V4-Flash"}]}`), nil
+	}})
+	svc := &AccountTestService{openaiGatewayService: gateway}
+	account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+	account.Extra = map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true}
+	account.Credentials["model_mapping"] = map[string]any{"kimi-k3": "kimi-k3"}
+
+	models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, []string{"kimi-k3"}, pickerModelIDs(models))
 }
 
 func TestFetchOpenAIAccountModelsMappingChangesReuseRawCache(t *testing.T) {

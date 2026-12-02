@@ -78,7 +78,7 @@
           <div class="select-options" ref="optionsListRef">
             <div
               v-for="(option, index) in filteredOptions"
-              :key="`${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
+              :key="`${option._creatable ? 'creatable:' : ''}${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
               role="option"
               :aria-selected="isSelected(option)"
               :aria-disabled="isOptionDisabled(option)"
@@ -151,6 +151,7 @@ interface Props {
   labelKey?: string
   creatable?: boolean
   creatablePrefix?: string
+  preferOptionFocus?: boolean
   clearable?: boolean
   id?: string
   ariaLabel?: string
@@ -173,6 +174,7 @@ const props = withDefaults(defineProps<Props>(), {
   searchable: 'auto',
   creatable: false,
   creatablePrefix: '',
+  preferOptionFocus: false,
   clearable: false,
   valueKey: 'value',
   labelKey: 'label',
@@ -296,15 +298,19 @@ const filteredOptions = computed(() => {
     opts = opts.filter((opt) => {
       // Match label
       if (getOptionLabel(opt).toLowerCase().includes(query)) return true
+      const optionValue = getOptionValue(opt)
+      if (typeof optionValue === 'string' && optionValue.toLowerCase().includes(query)) return true
       // Also match description if present
       if (opt.description && String(opt.description).toLowerCase().includes(query)) return true
       return false
     })
-    // In creatable mode, always prepend a fuzzy search option
     if (props.creatable && searchQuery.value.trim()) {
       const trimmed = searchQuery.value.trim()
-      const prefix = props.creatablePrefix || t('common.search')
-      opts = [{ [props.valueKey]: trimmed, [props.labelKey]: `${prefix} "${trimmed}"`, _creatable: true }, ...opts]
+      const hasExactValue = opts.some((opt) => String(getOptionValue(opt) ?? '') === trimmed)
+      if (!hasExactValue) {
+        const prefix = props.creatablePrefix || t('common.search')
+        opts = [{ [props.valueKey]: trimmed, [props.labelKey]: `${prefix} "${trimmed}"`, _creatable: true }, ...opts]
+      }
     }
   }
   return opts
@@ -334,9 +340,40 @@ const findPrevEnabledIndex = (startIndex: number): number => {
   return -1
 }
 
+const findPreferredOptionIndex = (): number => {
+  const query = searchQuery.value.trim()
+  const lowerQuery = query.toLowerCase()
+  let firstOptionIndex = -1
+  let caseInsensitiveValueIndex = -1
+  let exactLabelIndex = -1
+  let caseInsensitiveLabelIndex = -1
+
+  for (const [index, option] of filteredOptions.value.entries()) {
+    if (option._creatable || isOptionDisabled(option) || isGroupHeaderOption(option)) continue
+    if (firstOptionIndex < 0) firstOptionIndex = index
+    if (!query) break
+
+    const value = String(getOptionValue(option) ?? '')
+    if (value === query) return index
+    if (caseInsensitiveValueIndex < 0 && value.toLowerCase() === lowerQuery) {
+      caseInsensitiveValueIndex = index
+    }
+
+    const label = getOptionLabel(option)
+    if (exactLabelIndex < 0 && label === query) exactLabelIndex = index
+    if (caseInsensitiveLabelIndex < 0 && label.toLowerCase() === lowerQuery) {
+      caseInsensitiveLabelIndex = index
+    }
+  }
+
+  return [caseInsensitiveValueIndex, exactLabelIndex, caseInsensitiveLabelIndex, firstOptionIndex]
+    .find((index) => index >= 0) ?? -1
+}
+
 watch(filteredOptions, () => {
   if (!isOpen.value) return
-  focusedIndex.value = findNextEnabledIndex(0)
+  const preferredIndex = props.preferOptionFocus ? findPreferredOptionIndex() : -1
+  focusedIndex.value = preferredIndex >= 0 ? preferredIndex : findNextEnabledIndex(0)
   if (focusedIndex.value >= 0) scrollToFocused()
 })
 

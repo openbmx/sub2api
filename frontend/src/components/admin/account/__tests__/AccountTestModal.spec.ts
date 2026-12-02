@@ -1,5 +1,6 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Select from '@/components/common/Select.vue'
 import AccountTestModal from '../AccountTestModal.vue'
 
 const { getAvailableModels, copyToClipboard } = vi.hoisted(() => ({
@@ -68,7 +69,7 @@ function mountModal(account: Record<string, unknown> = {
   platform: 'gemini',
   type: 'apikey',
   status: 'active'
-}) {
+}, stubSelect = true) {
   return mount(AccountTestModal, {
     props: {
       show: false,
@@ -77,7 +78,7 @@ function mountModal(account: Record<string, unknown> = {
     global: {
       stubs: {
         BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
-        Select: { template: '<div class="select-stub"></div>' },
+        Select: stubSelect,
         TextArea: {
           props: ['modelValue'],
           emits: ['update:modelValue'],
@@ -90,6 +91,14 @@ function mountModal(account: Record<string, unknown> = {
 }
 
 describe('AccountTestModal', () => {
+  const openAIAccount = {
+    id: 42,
+    name: 'OpenAI API Key',
+    platform: 'openai',
+    type: 'apikey',
+    status: 'active'
+  }
+
   beforeEach(() => {
     getAvailableModels.mockResolvedValue([
       { id: 'gemini-2.0-flash', display_name: 'Gemini 2.0 Flash' },
@@ -117,6 +126,69 @@ describe('AccountTestModal', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('keeps a configured alias verbatim and rejects a blank model ID', async () => {
+    getAvailableModels.mockResolvedValue([{ id: ' kimi-test ', display_name: 'Kimi Test' }])
+    global.fetch = vi.fn().mockResolvedValue(
+      createStreamResponse(['data: {"type":"test_complete","success":true}\n'])
+    )
+    const wrapper = mountModal(openAIAccount)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    const modelSelect = wrapper.findAllComponents(Select).find((select) => select.props('valueKey') === 'id')!
+    expect(modelSelect.props('modelValue')).toBe(' kimi-test ')
+    const startButton = wrapper.findAll('button').find((button) => button.text() === 'admin.accounts.startTest')!
+    modelSelect.vm.$emit('update:modelValue', '   ')
+    await wrapper.vm.$nextTick()
+    expect(startButton.element.disabled).toBe(true)
+
+    modelSelect.vm.$emit('update:modelValue', ' kimi-test ')
+    await wrapper.vm.$nextTick()
+    expect(startButton.element.disabled).toBe(false)
+    await startButton.trigger('click')
+    await flushPromises()
+
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    const [, request] = vi.mocked(global.fetch).mock.calls[0]
+    expect(JSON.parse(String(request?.body))).toMatchObject({ model_id: ' kimi-test ' })
+    wrapper.unmount()
+  })
+
+  it('submits the trimmed ID created by Select when discovery returns no models', async () => {
+    getAvailableModels.mockResolvedValue([])
+    global.fetch = vi.fn().mockResolvedValue(
+      createStreamResponse(['data: {"type":"test_complete","success":true}\n'])
+    )
+    const wrapper = mountModal(openAIAccount, false)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    const modelSelect = wrapper.findAllComponents(Select).find((select) => select.props('valueKey') === 'id')!
+    expect(modelSelect.props()).toMatchObject({
+      options: [],
+      searchable: true,
+      creatable: true,
+      preferOptionFocus: true,
+      creatablePrefix: 'admin.accounts.useCustomTestModel'
+    })
+    await modelSelect.get('button').trigger('click')
+    const dropdown = new DOMWrapper(document.body).get('.select-dropdown-portal')
+    await dropdown.get('input').setValue('  kimi-k3  ')
+    const customOption = dropdown.get('[role="option"]')
+    expect(customOption.text()).toBe('admin.accounts.useCustomTestModel "kimi-k3"')
+    await customOption.trigger('click')
+    expect(modelSelect.props('modelValue')).toBe('kimi-k3')
+
+    const startButton = wrapper.findAll('button').find((button) => button.text() === 'admin.accounts.startTest')!
+    await startButton.trigger('click')
+    await flushPromises()
+
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    const [, request] = vi.mocked(global.fetch).mock.calls[0]
+    expect(JSON.parse(String(request?.body))).toMatchObject({ model_id: 'kimi-k3' })
+    wrapper.unmount()
   })
 
   it('gemini 图片模型测试会携带提示词并渲染图片预览', async () => {

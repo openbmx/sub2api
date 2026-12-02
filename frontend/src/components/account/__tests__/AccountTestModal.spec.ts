@@ -43,7 +43,11 @@ const SelectStub = defineComponent({
     modelValue: { type: [String, Number, Boolean, null], default: '' },
     options: { type: Array, default: () => [] },
     valueKey: { type: String, default: 'value' },
-    labelKey: { type: String, default: 'label' }
+    labelKey: { type: String, default: 'label' },
+    searchable: { type: [Boolean, String], default: 'auto' },
+    creatable: Boolean,
+    preferOptionFocus: Boolean,
+    creatablePrefix: String
   },
   emits: ['update:modelValue'],
   template: `
@@ -116,6 +120,49 @@ describe('AccountTestModal', () => {
   afterEach(() => {
     global.fetch = originalFetch
     localStorage.clear()
+  })
+
+  it('keeps a configured alias verbatim and rejects a blank model ID', async () => {
+    getAvailableModelsMock.mockResolvedValue([{ id: ' kimi-test ', display_name: 'Kimi Test' }])
+    const wrapper = mount(AccountTestModal, {
+      props: {
+        show: false,
+        account: { ...buildAccount(), type: 'apikey' }
+      },
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Select: SelectStub,
+          TextArea: TextAreaStub,
+          Icon: true
+        }
+      }
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    const modelSelect = wrapper.findAllComponents(SelectStub).find((select) => select.props('valueKey') === 'id')!
+    expect(modelSelect.props()).toMatchObject({
+      modelValue: ' kimi-test ',
+      searchable: true,
+      creatable: true,
+      preferOptionFocus: true,
+      creatablePrefix: 'admin.accounts.useCustomTestModel'
+    })
+    const startButton = wrapper.findAll('button').find((button) => button.text() === 'admin.accounts.startTest')!
+    modelSelect.vm.$emit('update:modelValue', '   ')
+    await wrapper.vm.$nextTick()
+    expect(startButton.element.disabled).toBe(true)
+
+    await modelSelect.get('select').setValue(' kimi-test ')
+    expect(startButton.element.disabled).toBe(false)
+    await startButton.trigger('click')
+    await flushPromises()
+
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    const [, request] = vi.mocked(global.fetch).mock.calls[0]
+    expect(JSON.parse(String(request?.body))).toMatchObject({ model_id: ' kimi-test ' })
+    wrapper.unmount()
   })
 
   it('posts compact mode for OpenAI compact probe', async () => {
