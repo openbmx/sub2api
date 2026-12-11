@@ -29,6 +29,21 @@ func (u *claudeStoppedUpstream) DoWithTLS(r *http.Request, p string, id int64, n
 	return u.Do(r, p, id, n)
 }
 
+func TestClaudeExplicitNoRetryCapsRateLimitHeader(t *testing.T) {
+	svc := &GatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{RetryAfterMaxSeconds: 45}}}
+	c, _ := claudeRepairContext([]byte(`{}`), "test-client/1.0")
+	resp := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"X-Should-Retry": {"false"}, "Retry-After": {"3600"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Rate limited"}}`)),
+	}
+	stopped := svc.claudeStoppedUpstreamError(context.Background(), c, newAnthropicOAuthAccountForPartialUsageTest(), resp, "claude-sonnet-4-6")
+	require.NotNil(t, stopped)
+	require.False(t, stopped.ShouldRetryNextAccount())
+	require.Equal(t, "45", stopped.ResponseHeaders.Get("Retry-After"))
+	require.Equal(t, "3600", resp.Header.Get("Retry-After"))
+}
+
 func TestClaudeExplicitNoRetryStopsEveryGatewayRoute(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, route := range []string{"messages", "passthrough", "responses", "chat", "count"} {

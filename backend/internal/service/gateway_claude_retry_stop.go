@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -37,9 +38,17 @@ func (s *GatewayService) claudeStoppedUpstreamError(ctx context.Context, c *gin.
 		s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, model)
 	}
 	setOpsUpstreamError(c, resp.StatusCode, message, "")
+	headers := responseheaders.FilterHeaders(resp.Header, s.responseHeaderFilter)
+	if resp.StatusCode == http.StatusTooManyRequests && headers.Get("Retry-After") != "" {
+		if seconds, ok := UpstreamRateLimitRetryAfterSeconds(resp.StatusCode, headers, body, DownstreamRetryAfterMaxSeconds(s.cfg)); ok {
+			headers.Set("Retry-After", strconv.Itoa(seconds))
+		} else {
+			headers.Del("Retry-After")
+		}
+	}
 	return &UpstreamFailoverError{
 		StatusCode: resp.StatusCode, ResponseBody: body,
-		ResponseHeaders:   responseheaders.FilterHeaders(resp.Header, s.responseHeaderFilter),
+		ResponseHeaders:   headers,
 		NextAccountAction: NextAccountStop, ClientStatusCode: resp.StatusCode, ClientMessage: message,
 		Reason: GatewayFailureReasonUpstreamRetryDisallowed,
 	}
