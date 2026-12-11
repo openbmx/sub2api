@@ -13,6 +13,17 @@ import (
 // 只认分组/用户倍率的估算会把倍率 0.5 的模型按两倍预留、误拒低余额用户的并发请求；
 // 倍率 3 的模型则只预留三分之一，放过的正是预留要防的透支。
 
+func TestInflightEstimate_CompositeFreeCandidatesArePriced(t *testing.T) {
+	group := &Group{ID: 52, Platform: PlatformComposite, RateMultiplier: 1,
+		ModelRateMultipliers: map[string]float64{"claude-sonnet-4-5": 0}}
+	key := &APIKey{User: &User{ID: 1}, GroupID: &group.ID, Group: group}
+	ctx := WithCompositeCandidatePlatforms(context.Background(), []string{PlatformAnthropic, PlatformOpenAI})
+	req := InflightEstimateRequest{Model: "claude-sonnet-4-5", BodyBytes: 4000, MaxTokens: 500}
+	est, priced := newInflightEstimateGateway(t, nil).EstimateInflightReservation(ctx, key, req)
+	require.True(t, priced)
+	require.Zero(t, est)
+}
+
 func TestInflightEstimate_AppliesGroupModelRateMultiplier(t *testing.T) {
 	groupID := int64(50)
 	in, out := 1e-6, 2e-6

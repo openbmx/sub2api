@@ -905,6 +905,7 @@ func normalizedPromptSegments(values []promptSegment) []promptSegment {
 	normalized := make([]promptSegment, 0, len(values))
 	for _, value := range values {
 		value.text = strings.TrimSpace(strings.ReplaceAll(value.text, "\x00", ""))
+		value.text = sanitizePromptAuditText(value.text)
 		if value.text != "" {
 			normalized = append(normalized, value)
 		}

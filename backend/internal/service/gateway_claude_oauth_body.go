@@ -1106,8 +1106,9 @@ func enforceCacheControlLimit(body []byte) []byte {
 	return normalizeCacheControlTTLOrder(out)
 }
 
-// enforceCacheControlBlockLimit 强制执行 cache_control 块数量限制（最多 4 个）
-// 超限时优先移除工具断点，再移除 messages 断点，最后才移除 system 断点。
+// enforceCacheControlBlockLimit 强制执行 cache_control 块数量限制（最多 4 个）。
+// 顶层 cache_control 与最后一个可缓存块共用断点；超限时优先移除工具断点，
+// 再移除 messages 断点，最后才移除 system 断点。
 func enforceCacheControlBlockLimit(body []byte) []byte {
 	if len(body) == 0 {
 		return body
